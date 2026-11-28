@@ -126,6 +126,7 @@ class MethodFinder internal constructor(private var methods: Sequence<Method>) {
     fun first(): Method = methods.first()
     fun single(): Method = methods.single()
     fun singleOrNull(): Method? = methods.singleOrNull()
+    fun toList(): List<Method> = methods.toList()
 }
 
 class ConstructorFinder internal constructor(private val constructors: Sequence<Constructor<*>>) {

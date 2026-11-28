@@ -469,6 +469,19 @@ class SystemUILyric : BaseHook() {
             }
         }
 
+        // 全屏时状态栏的隐藏、下拉临时呼出与恢复
+        loadClassOrNull("com.android.systemui.statusbar.CommandQueue").isNotNull { clazz ->
+            listOf("showTransient", "abortTransient", "onSystemBarAttributesChanged").forEach { name ->
+                clazz.methodFinder().filterByName(name).toList().forEach { method ->
+                    method.createHook {
+                        // Binder thread. The state itself only changes once CommandQueue's own handler
+                        // message runs on main, so post behind it (see postStatusBarStateCheck).
+                        after { handler.post { postStatusBarStateCheck() } }
+                    }
+                }
+            }
+        }
+
         loadClassOrNull("com.android.systemui.SystemUIApplication").isNotNull { clazz ->
             clazz.methodFinder().filterByName("onConfigurationChanged").single().createHook {
                 after { hookParam ->
@@ -552,6 +565,29 @@ class SystemUILyric : BaseHook() {
     }
 
     private var statusBarShowing: Boolean = true
+    private var statusBarHidden: Boolean = false
+
+    // isInFullscreenMode is a flow derived from the CommandQueue callbacks and may settle in a
+    // coroutine dispatched while those callbacks run, so read it one more main-loop turn later.
+    private fun postStatusBarStateCheck() {
+        handler.removeCallbacks(statusBarStateRunnable)
+        handler.post(statusBarStateRunnable)
+    }
+
+    // A fullscreen app hides the status bar; the lyric gets hidden by the next line arriving meanwhile,
+    // and nothing brought it back on reveal until yet another line came in.
+    private val statusBarStateRunnable = Runnable {
+        if (!isReady) return@Runnable
+        runCatching {
+            val hidden = isInFullScreenMode() && !statusBarShowing
+            if (hidden == statusBarHidden) return@Runnable
+            statusBarHidden = hidden
+            "StatusBar hidden by fullscreen: $hidden".log()
+            if (!hidden && isHiding && !isScreenLocked && canShowLyric() && lastLyric.isNotEmpty()) {
+                updateLyricState()
+            }
+        }.onFailure { it.log() }
+    }
 
     // 适合考虑状态的更新
     fun updateLyricState(showLyric: Boolean = true, showFocus: Boolean = true, delay: Int = 0) {
@@ -616,7 +652,9 @@ class SystemUILyric : BaseHook() {
     private var playingApp: String = ""
     private var updateConfig: UpdateConfig = UpdateConfig()
     private var screenLockReceiver: ScreenLockReceiver = ScreenLockReceiver()
-    private val timeoutRestore: Int = 0
+    // Not 0: Runnables posted to this handler are messages with what == 0, and removeMessages(0)
+    // used to drop them too (queued lyric/pause events, the title runnable, anchor rescans).
+    private val timeoutRestore: Int = 1
     private val handler: Handler = object : Handler(Looper.getMainLooper()) {
         override fun handleMessage(msg: Message) {
             if (msg.what == timeoutRestore && config.timeoutRestore) {
